@@ -43,7 +43,7 @@
         "parse_mode": "Markdown"
       },
       {
-        "text": "Чтобы получить `ZIP` архив отправьте ссылку на мод или `ID` мода в *Open Workshop*, *Factorio* или *Steam* и бот в ответ даст `ZIP` архив 🤝",
+        "text": "Чтобы получить архив, отправьте ссылку на мод или `ID` мода в *Open Workshop*, *Factorio* или *Steam* 🤝",
         "parse_mode": "Markdown"
       }
     ],
@@ -77,11 +77,14 @@
   },
   "download": {
     "large_file_threshold_bytes": 31457280,
+    "telegram_file_max_bytes": 50000000,
+    "max_concurrent_downloads": 2,
     "info_timeout_seconds": 10,
     "download_timeout_seconds": 20,
     "telegram_timeout_seconds": 10,
     "messages": {
       "large_file_intro": "Ого! `{name}` весит {size_mb} мегабайт!\nСкачай его по прямой ссылке 😃",
+      "large_file_unknown_size_intro": "Архив `{name}` слишком большой для отправки в чат. Скачай его по прямой ссылке 😃",
       "large_file_buttons": [
         {
           "text": "Скачать",

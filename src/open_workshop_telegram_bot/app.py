@@ -16,6 +16,7 @@ import telebot
 from telebot.async_telebot import AsyncTeleBot
 
 from .health import HealthProbeServer
+from .downloads import ArchiveTooLarge, read_bounded
 from .config import build_known_command_tokens, load_config
 from . import stats as bot_stats
 from .utils import (
@@ -271,7 +272,15 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
     series_labels = statistics_config["series_labels"]
 
     download_messages = download_config["messages"]
-    large_file_threshold_bytes = int(download_config["large_file_threshold_bytes"])
+    configured_threshold = download_config["large_file_threshold_bytes"]
+    telegram_file_max_bytes = download_config["telegram_file_max_bytes"]
+    max_concurrent_downloads = download_config["max_concurrent_downloads"]
+    if any(isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in (
+        configured_threshold, telegram_file_max_bytes, max_concurrent_downloads,
+    )):
+        raise ValueError("download limits must be positive integers")
+    large_file_threshold_bytes = min(configured_threshold, telegram_file_max_bytes)
+    download_slots = asyncio.Semaphore(max_concurrent_downloads)
     info_timeout_seconds = float(download_config["info_timeout_seconds"])
     download_timeout_seconds = float(download_config["download_timeout_seconds"])
     telegram_timeout_seconds = float(download_config["telegram_timeout_seconds"])
@@ -294,6 +303,27 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
 
     def download_text(key: str, **values: Any) -> str:
         return render_template(download_messages[key], **values)
+
+    async def send_large_mod(message, mod_id: int, info: dict[str, Any], size_bytes: int | None) -> None:
+        markup = build_inline_markup(
+            large_file_buttons, server=server_address, website=website_address,
+            docs_path=docs_path, mod_id=mod_id,
+        )
+        try:
+            await bot.send_message(
+                message.chat.id,
+                download_text(
+                    "large_file_intro" if size_bytes is not None else "large_file_unknown_size_intro",
+                    name=info.get("name", str(mod_id)),
+                    size_mb=round(float(size_bytes) / 1048576, 1) if size_bytes is not None else "",
+                ),
+                parse_mode="Markdown", reply_markup=markup,
+            )
+        except Exception:
+            bot_stats.record_counts(download_fail=1)
+            await safe_reply(message, download_text("send_direct_link_fail"))
+            return
+        bot_stats.record_counts(download_success=1)
 
     def format_day(value: Any) -> str:
         if not value:
@@ -601,30 +631,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
 
                             mod_size = info.get("size", 0)
                             if isinstance(mod_size, (int, float)) and mod_size > large_file_threshold_bytes:
-                                markup = build_inline_markup(
-                                    large_file_buttons,
-                                    server=server_address,
-                                    website=website_address,
-                                    docs_path=docs_path,
-                                    mod_id=mod_id,
-                                )
-                                try:
-                                    await bot.send_message(
-                                        message.chat.id,
-                                        download_text(
-                                            "large_file_intro",
-                                            name=info.get("name", str(mod_id)),
-                                            size_mb=round(float(mod_size) / 1048576, 1),
-                                        ),
-                                        parse_mode="Markdown",
-                                        reply_markup=markup,
-                                    )
-                                except Exception:
-                                    bot_stats.record_counts(download_fail=1)
-                                    await safe_reply(message, download_text("send_direct_link_fail"))
-                                    return
-
-                                bot_stats.record_counts(download_success=1)
+                                await send_large_mod(message, mod_id, info, int(mod_size))
                                 return
                 except asyncio.TimeoutError:
                     logger.warning("Timeout while requesting mods/%s", mod_id)
@@ -704,12 +711,26 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                             if not isinstance(download_filename, str) or not download_filename.strip():
                                 download_filename = f"{mod_id}.zip"
 
-                        async with session.get(
+                        # The slot covers both the response and Telegram upload,
+                        # since the buffered attachment stays in memory during both.
+                        async with download_slots, session.get(
                             url=download_url,
                             timeout=download_timeout_seconds,
                         ) as response:
                             content_type = normalize_content_type(response.headers.get("content-type"))
-                            result = await response.read()
+                            is_error_body = response.status != 200 or content_type in {"application/json", "application/problem+json"}
+                            if is_error_body:
+                                result = await read_bounded(response, 64 * 1024, truncate=True)
+                            else:
+                                length = response.headers.get("content-length", "")
+                                if length.isascii() and length.isdecimal() and int(length) > large_file_threshold_bytes:
+                                    await send_large_mod(message, mod_id, info, int(length))
+                                    return
+                                try:
+                                    result = await read_bounded(response, large_file_threshold_bytes)
+                                except ArchiveTooLarge:
+                                    await send_large_mod(message, mod_id, info, None)
+                                    return
                             header_result = response.headers
                             if response.status != 200:
                                 bot_stats.record_counts(download_fail=1)
@@ -781,16 +802,15 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                 mod_id,
                                 content_type,
                             )
-                            file = io.BytesIO(result)
-
                             try:
-                                await bot.send_document(
-                                    message.chat.id,
-                                    visible_file_name=file_name,
-                                    document=file,
-                                    reply_to_message_id=message.id,
-                                    timeout=telegram_timeout_seconds,
-                                )
+                                with io.BytesIO(result) as file:
+                                    await bot.send_document(
+                                        message.chat.id,
+                                        visible_file_name=file_name,
+                                        document=file,
+                                        reply_to_message_id=message.id,
+                                        timeout=telegram_timeout_seconds,
+                                    )
                             except Exception:
                                 bot_stats.record_counts(download_fail=1)
                                 await safe_reply(message, download_text("send_archive_fail"))
