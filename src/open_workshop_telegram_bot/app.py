@@ -19,7 +19,7 @@ from .health import HealthProbeServer
 from .config import build_known_command_tokens, load_config
 from . import stats as bot_stats
 from .utils import (
-    extract_filename,
+    download_archive_filename,
     format_seconds,
     is_factorio_source_id,
     is_factorio_workshop_url,
@@ -775,7 +775,12 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                     )
                                     return -1
 
-                            file_name = extract_filename(header_result.get("content-disposition", "")) or download_filename
+                            file_name = download_archive_filename(
+                                header_result.get("content-disposition", ""),
+                                download_filename,
+                                mod_id,
+                                content_type,
+                            )
                             file = io.BytesIO(result)
 
                             try:

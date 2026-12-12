@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-import email.utils
 import math
 import re
 from urllib.parse import parse_qs, urlparse
+
+from aiohttp.multipart import content_disposition_filename, parse_content_disposition
 
 
 _FACTORIO_MOD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -167,9 +168,58 @@ def format_seconds(seconds: float | int, word: str = "секунда") -> str:
 
 
 def extract_filename(header: str) -> str:
-    if header.startswith("attachment; filename="):
-        return header.split("attachment; filename=", 1)[-1]
-    return email.utils.unquote(header.split("filename*=utf-8''", 1)[-1])
+    # aiohttp decodes extended parameters but accepts malformed % escapes.
+    # Inspect the original parameter, keeping semicolons inside quoted names.
+    parts = []
+    start = 0
+    quoted = False
+    escaped = False
+    for index, char in enumerate(header):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == ";" and not quoted:
+            parts.append(header[start:index])
+            start = index + 1
+    parts.append(header[start:])
+    extended = [part for part in parts[1:] if part.partition("=")[0].strip().lower() == "filename*"]
+    if any(re.search(r"%(?![0-9a-fA-F]{2})", part.partition("=")[2]) for part in extended):
+        header = ";".join(part for part in parts if part not in extended)
+    try:
+        try:
+            _, parameters = parse_content_disposition(header)
+        except LookupError:
+            # Unknown extended charset must not discard a valid ASCII fallback.
+            _, parameters = parse_content_disposition(
+                ";".join(part for part in parts if part not in extended)
+            )
+        filename = content_disposition_filename(parameters) or ""
+    except (IndexError, LookupError, UnicodeError, ValueError):
+        return ""
+    return sanitize_download_filename(filename)
+
+
+def sanitize_download_filename(filename: str) -> str:
+    # Treat a supplied path as a basename on both Windows and Unix; controls
+    # and Windows-reserved punctuation must not reach the user's filesystem.
+    name = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    return "".join(
+        "_" if ord(char) < 32 or ord(char) == 127 or char in '<>:"|?*' else char
+        for char in name
+    ).strip(" .")
+
+
+def download_archive_filename(header: str, fallback: str, mod_id: int, content_type: str) -> str:
+    filename = extract_filename(header) or sanitize_download_filename(fallback) or str(mod_id)
+    if content_type in {"application/zstd", "application/x-zstd"}:
+        if filename.lower().endswith(".zip"):
+            filename = filename[:-4]
+        if not filename.lower().endswith(".tar.zst"):
+            filename += ".tar.zst"
+    return filename
 
 
 def _extract_factorio_mod_id(parsed) -> str | bool:
