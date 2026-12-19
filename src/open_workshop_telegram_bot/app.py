@@ -629,7 +629,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                 )
                                 return -1
 
-                            mod_size = info.get("size", 0)
+                            mod_size = info.get("size_direct", 0)
                             if isinstance(mod_size, (int, float)) and mod_size > large_file_threshold_bytes:
                                 await send_large_mod(message, mod_id, info, int(mod_size))
                                 return

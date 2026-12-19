@@ -42,6 +42,7 @@ class FakeBot:
 class DownloadHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.archive_size = 3
+        self.direct_size = None
         self.archive_calls = 0
         self.status = 200
         self.server = web.Application()
@@ -71,7 +72,7 @@ class DownloadHandlerTests(unittest.IsolatedAsyncioTestCase):
         await self.runner.cleanup()
 
     async def mod_info(self, request):
-        return web.json_response({"id": 1, "name": "mod", "size": None})
+        return web.json_response({"id": 1, "name": "mod", "size_direct": self.direct_size, "size_torrent": 3})
 
     async def download_url(self, request):
         return web.json_response({"download_url": self.base + "/archive", "filename": "mod.zip"})
@@ -85,6 +86,13 @@ class DownloadHandlerTests(unittest.IsolatedAsyncioTestCase):
         except ConnectionResetError:
             pass
         return response
+
+    async def test_known_direct_size_skips_archive_download(self):
+        self.direct_size = 20
+        await self.handler(self.message)
+        self.assertEqual(self.archive_calls, 0)
+        self.bot.send_document.assert_not_awaited()
+        self.bot.send_message.assert_awaited_once()
 
     async def test_unknown_size_is_bounded_and_large_file_gets_direct_link(self):
         self.archive_size = 20
