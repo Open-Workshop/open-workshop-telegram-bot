@@ -9,6 +9,7 @@ import time
 from datetime import date
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 import matplotlib.pyplot as plt
@@ -20,7 +21,7 @@ from .downloads import ArchiveTooLarge, read_bounded
 from .config import build_known_command_tokens, load_config
 from . import stats as bot_stats
 from .utils import (
-    download_archive_filename,
+    extract_filename,
     format_seconds,
     is_factorio_source_id,
     is_factorio_workshop_url,
@@ -307,7 +308,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
     async def send_large_mod(message, mod_id: int, info: dict[str, Any], size_bytes: int | None) -> None:
         markup = build_inline_markup(
             large_file_buttons, server=server_address, website=website_address,
-            docs_path=docs_path, mod_id=mod_id,
+            docs_path=docs_path, mod_id=mod_id, build_id=info["build_id"],
         )
         try:
             await bot.send_message(
@@ -453,6 +454,16 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
             steam_workshop_url = is_steam_workshop_url(message_text)
             factorio_workshop_url = is_factorio_workshop_url(message_text)
             link = parse_link(message_text)
+            pinned = None
+            if is_open_workshop_url(message_text) and not (steam_workshop_url or factorio_workshop_url):
+                values = parse_qs(urlparse(message_text).query, keep_blank_values=True).get("build")
+                if values:
+                    raw = values[0]
+                    if len(values) != 1 or not raw.isascii() or not raw.isdecimal() or len(raw) > 10 or int(raw) <= 0:
+                        bot_stats.record_counts(invalid_input=1)
+                        await safe_reply(message, response_text("invalid_id"))
+                        return
+                    pinned = int(raw)
             if link is False:
                 bot_stats.record_counts(invalid_input=1)
                 if steam_workshop_url or factorio_workshop_url or is_open_workshop_url(message_text):
@@ -583,6 +594,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                     async with aiohttp.ClientSession() as session:
                         async with session.get(
                             url=f"{server_address}/mods/{mod_id}",
+                            params={"include": "builds"},
                             timeout=info_timeout_seconds,
                         ) as response:
                             data = await response.text()
@@ -629,7 +641,24 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                 )
                                 return -1
 
-                            mod_size = info.get("size_direct", 0)
+                            builds = info.get("builds") or []
+                            selected = builds[0] if builds else None
+                            if pinned is not None:
+                                async with session.get(
+                                    f"{server_address}/mods/{mod_id}/builds/{pinned}", timeout=info_timeout_seconds
+                                ) as result:
+                                    if result.status == 404:
+                                        selected = None
+                                    else:
+                                        result.raise_for_status()
+                                        selected = await result.json()
+                            build_id = selected.get("id") if isinstance(selected, dict) else None
+                            if type(build_id) is not int or build_id < 1:
+                                bot_stats.record_counts(download_fail=1)
+                                await safe_reply(message, download_text("no_mod_json"), parse_mode="Markdown")
+                                return -1
+                            info["build_id"] = build_id
+                            mod_size = selected.get("size_direct", 0)
                             if isinstance(mod_size, (int, float)) and mod_size > large_file_threshold_bytes:
                                 await send_large_mod(message, mod_id, info, int(mod_size))
                                 return
@@ -648,6 +677,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                     async with aiohttp.ClientSession() as session:
                         async with session.post(
                             url=f"{server_address}/mods/{mod_id}/download-url",
+                            params={"build_id": build_id},
                             timeout=info_timeout_seconds,
                         ) as response:
                             data = await response.text()
@@ -695,7 +725,6 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                 return -1
 
                             download_url = download_info.get("download_url")
-                            download_filename = download_info.get("filename")
                             if not isinstance(download_url, str) or not download_url.strip():
                                 bot_stats.record_counts(download_fail=1)
                                 await reply_with_upstream_error(
@@ -707,9 +736,6 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                     reply_text=download_text("unexpected_json"),
                                 )
                                 return -1
-
-                            if not isinstance(download_filename, str) or not download_filename.strip():
-                                download_filename = f"{mod_id}.zip"
 
                         # The slot covers both the response and Telegram upload,
                         # since the buffered attachment stays in memory during both.
@@ -796,12 +822,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                     )
                                     return -1
 
-                            file_name = download_archive_filename(
-                                header_result.get("content-disposition", ""),
-                                download_filename,
-                                mod_id,
-                                content_type,
-                            )
+                            file_name = extract_filename(header_result.get("content-disposition", "")) or str(mod_id)
                             try:
                                 with io.BytesIO(result) as file:
                                     await bot.send_document(
@@ -824,6 +845,7 @@ def register_handlers(bot: AsyncTeleBot, config: dict[str, Any]) -> None:
                                 website=website_address,
                                 docs_path=docs_path,
                                 mod_id=mod_id,
+                                build_id=build_id,
                             )
                             await safe_reply(
                                 message,

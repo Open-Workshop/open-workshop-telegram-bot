@@ -212,16 +212,6 @@ def sanitize_download_filename(filename: str) -> str:
     ).strip(" .")
 
 
-def download_archive_filename(header: str, fallback: str, mod_id: int, content_type: str) -> str:
-    filename = extract_filename(header) or sanitize_download_filename(fallback) or str(mod_id)
-    if content_type in {"application/zstd", "application/x-zstd"}:
-        if filename.lower().endswith(".zip"):
-            filename = filename[:-4]
-        if not filename.lower().endswith(".tar.zst"):
-            filename += ".tar.zst"
-    return filename
-
-
 def _extract_factorio_mod_id(parsed) -> str | bool:
     path = parsed.path.strip("/")
     segments = [segment for segment in path.split("/") if segment]

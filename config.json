@@ -88,17 +88,17 @@
       "large_file_buttons": [
         {
           "text": "Скачать",
-          "url": "{website}/mod/{mod_id}/download"
+          "url": "{website}/mod/{mod_id}/download?build={build_id}"
         },
         {
           "text": "Мод на сайте",
-          "url": "{website}/mod/{mod_id}"
+          "url": "{website}/mod/{mod_id}?build={build_id}"
         }
       ],
       "archive_buttons": [
         {
           "text": "Мод на сайте",
-          "url": "{website}/mod/{mod_id}"
+          "url": "{website}/mod/{mod_id}?build={build_id}"
         }
       ],
       "send_direct_link_fail": "Не удалось отправить ссылку на прямое скачивание 😔",

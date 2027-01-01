@@ -72,14 +72,16 @@ class DownloadHandlerTests(unittest.IsolatedAsyncioTestCase):
         await self.runner.cleanup()
 
     async def mod_info(self, request):
-        return web.json_response({"id": 1, "name": "mod", "size_direct": self.direct_size, "size_torrent": 3})
+        self.assertEqual(request.query.get("include"), "builds")
+        return web.json_response({"id": 1, "name": "mod", "builds": [{"id":42, "size_direct": self.direct_size}]})
 
     async def download_url(self, request):
-        return web.json_response({"download_url": self.base + "/archive", "filename": "mod.zip"})
+        self.assertEqual(request.query.get("build_id"), "42")
+        return web.json_response({"download_url": self.base + "/archive"})
 
     async def archive(self, request):
         self.archive_calls += 1
-        response = web.StreamResponse(status=self.status, headers={"Content-Type": "application/zstd"})
+        response = web.StreamResponse(status=self.status, headers={"Content-Type": "application/zstd", "Content-Disposition": 'attachment; filename="mod.tar.zst"'})
         await response.prepare(request)
         try:
             await response.write(b"z" * self.archive_size)

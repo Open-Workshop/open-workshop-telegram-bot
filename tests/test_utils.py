@@ -10,7 +10,6 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from open_workshop_telegram_bot.utils import (
-    download_archive_filename,
     extract_filename,
     is_factorio_source_id,
     is_factorio_workshop_url,
@@ -51,22 +50,12 @@ class DownloadFilenameTests(unittest.TestCase):
                 "good.zip",
             )
             self.assertEqual(extract_filename("attachment; filename="), "")
-        self.assertEqual(
-            download_archive_filename("", "../Mod.zip", 10, "application/zstd"),
-            "Mod.tar.zst",
-        )
-        self.assertEqual(
-            download_archive_filename("", "", 10, "application/zstd"), "10.tar.zst"
-        )
-        self.assertEqual(
-            download_archive_filename('attachment; filename="old.zip"', "", 10, "application/zip"),
-            "old.zip",
-        )
+        self.assertEqual(extract_filename(""), "")
 
     def test_filename_cannot_escape_directory_or_contain_controls(self) -> None:
         self.assertEqual(extract_filename('attachment; filename="../dir/file.zip"'), "file.zip")
         self.assertEqual(
-            download_archive_filename("", "C:\\mods\\bad\x01name.zip", 10, "application/zip"),
+            extract_filename('attachment; filename="bad\x01name.zip"'),
             "bad_name.zip",
         )
 
